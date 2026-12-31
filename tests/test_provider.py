@@ -87,15 +87,14 @@ async def _search(
     """Run a search on one service against the given extraction result."""
 
     async def _extract(_provider: Any, url: str, *_args: Any) -> dict[str, Any] | None:
-        # YouTube's filtered results pages only hold the kind that was asked for
-        if extract_result is None or "/results?" not in url:
+        # like YouTube: ytsearch returns videos, the filtered pages only one kind
+        if extract_result is None or service != SERVICE_YOUTUBE:
             return extract_result
+        entries = extract_result["entries"]
+        if "/results?" not in url:
+            return {"entries": [e for e in entries if "duration" in e]}
         prefix = "PL" if YT_SEARCH_FILTER_PLAYLISTS in url else "UC"
-        return {
-            "entries": [
-                e for e in extract_result["entries"] if e["id"].startswith(prefix)
-            ]
-        }
+        return {"entries": [e for e in entries if e["id"].startswith(prefix)]}
 
     provider.config.get_value.side_effect = lambda key, default=None: (
         [service]
