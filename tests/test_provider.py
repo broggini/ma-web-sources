@@ -81,15 +81,11 @@ SC_SEARCH_RESULT = {
 
 
 async def _search(
-    provider: NewPipeProvider, extract_result: dict[str, Any] | None
+    provider: NewPipeProvider, extract_result: dict[str, Any] | None, service: str
 ) -> Any:
-    """Run a search against the given extraction result.
-
-    Search is restricted to YouTube and SoundCloud so no PeerTube
-    instance is queried.
-    """
+    """Run a search on one service against the given extraction result."""
     provider.config.get_value.side_effect = lambda key, default=None: (
-        [SERVICE_YOUTUBE, SERVICE_SOUNDCLOUD]
+        [service]
         if key == "search_services"
         else default
     )
@@ -108,6 +104,7 @@ async def test_setup_returns_provider() -> None:
     manifest = Mock()
     manifest.domain = "newpipe"
     config = Mock()
+    config.get_value.return_value = "GLOBAL"
     instance = await setup(mass, manifest, config)
     assert isinstance(instance, NewPipeProvider)
 
@@ -180,7 +177,7 @@ async def test_search_merges_youtube_results(
     provider: NewPipeProvider,
 ) -> None:
     """YouTube search results are parsed into tracks, artists and playlists."""
-    result = await _search(provider, YT_SEARCH_RESULT)
+    result = await _search(provider, YT_SEARCH_RESULT, SERVICE_YOUTUBE)
     assert [track.item_id for track in result.tracks] == ["youtube:dQw4w9WgXcQ"]
     assert [artist.item_id for artist in result.artists] == [
         "youtube:UCuAXFkgsw1L7xaCfnd5JJOw"
@@ -194,7 +191,7 @@ async def test_search_merges_soundcloud_results(
     provider: NewPipeProvider,
 ) -> None:
     """SoundCloud search results are keyed by their permalinks."""
-    result = await _search(provider, SC_SEARCH_RESULT)
+    result = await _search(provider, SC_SEARCH_RESULT, SERVICE_SOUNDCLOUD)
     assert [track.item_id for track in result.tracks] == [
         "soundcloud:nigeldelviero/chill-study-beats"
     ]
@@ -207,6 +204,13 @@ async def test_search_ignores_failing_service(
     provider: NewPipeProvider,
 ) -> None:
     """A service that fails to extract does not discard the other results."""
+
+    async def _extract(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        # services are searched concurrently, so answer by query, not by call order
+        if "scsearch" in f"{args}{kwargs}":
+            return SC_SEARCH_RESULT
+        raise DownloadError("blocked")
+
     provider.config.get_value.side_effect = lambda key, default=None: (
         [SERVICE_YOUTUBE, SERVICE_SOUNDCLOUD]
         if key == "search_services"
@@ -215,7 +219,7 @@ async def test_search_ignores_failing_service(
     with patch(
         "music_assistant.providers.newpipe.helpers.extract",
         new_callable=AsyncMock,
-        side_effect=[DownloadError("blocked"), SC_SEARCH_RESULT],
+        side_effect=_extract,
     ):
         search = NewPipeProvider.search.__wrapped__  # type: ignore[attr-defined]
         result = await search(provider, "query", ALL_MEDIA_TYPES, 10)
@@ -230,7 +234,7 @@ async def test_search_without_extract_result(
     provider: NewPipeProvider,
 ) -> None:
     """A search that yields no results returns an empty result set."""
-    result = await _search(provider, None)
+    result = await _search(provider, None, SERVICE_YOUTUBE)
     assert result.tracks == []
     assert result.artists == []
     assert result.playlists == []
