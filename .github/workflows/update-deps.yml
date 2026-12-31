@@ -1,0 +1,48 @@
+# Checks for new yt-dlp / Music Assistant server releases, runs the tests against them and, only if
+# they pass, raises the pins in VERSIONS.env and publishes a release.
+# NOT ACTIVE: only manual runs until the schedule lines are uncommented.
+name: update-dependencies
+on:
+  workflow_dispatch:
+  # schedule:
+  #   - cron: "17 4 * * 1"
+permissions:
+  contents: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Find latest versions
+        id: v
+        run: |
+          source VERSIONS.env
+          latest() { pip index versions "$1" 2>/dev/null | head -1 | sed -E 's/.*\((.*)\).*/\1/'; }
+          echo "ytdlp=$(latest yt-dlp)" >> "$GITHUB_OUTPUT"
+          echo "ma=$(latest music-assistant)" >> "$GITHUB_OUTPUT"
+          if [ "$(latest yt-dlp)" != "$YTDLP_VERSION" ] || [ "$(latest music-assistant)" != "$MA_SERVER_VERSION" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Test against the new versions
+        if: steps.v.outputs.changed == 'true'
+        run: |
+          pip install "music-assistant==${{ steps.v.outputs.ma }}" "yt-dlp==${{ steps.v.outputs.ytdlp }}" pytest pytest-asyncio
+          P="$(python -c 'import music_assistant, os; print(os.path.dirname(music_assistant.__file__))')/providers/newpipe"
+          mkdir -p "$P" && cp provider/* tests/*.py "$P"/
+          pytest "$P"
+      - name: Raise pins and publish a release
+        if: steps.v.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sed -i "s/^YTDLP_VERSION=.*/YTDLP_VERSION=${{ steps.v.outputs.ytdlp }}/; s/^MA_SERVER_VERSION=.*/MA_SERVER_VERSION=${{ steps.v.outputs.ma }}/" VERSIONS.env
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git commit -am "Tested with yt-dlp ${{ steps.v.outputs.ytdlp }} and MA ${{ steps.v.outputs.ma }}"
+          git push
+          tag="v$(date +%Y.%m.%d)"
+          (cd provider && zip -r ../web-sources.zip .)
+          gh release create "$tag" web-sources.zip --notes "Tested with yt-dlp ${{ steps.v.outputs.ytdlp }} and Music Assistant ${{ steps.v.outputs.ma }}."

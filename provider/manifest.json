@@ -1,0 +1,15 @@
+{
+  "type": "music",
+  "domain": "newpipe",
+  "stage": "beta",
+  "name": "NewPipe Sources",
+  "description": "Stream from YouTube, SoundCloud, Bandcamp, PeerTube and media.ccc.de without an account.",
+  "codeowners": ["@broggini"],
+  "credits": [
+    "[yt-dlp](https://github.com/yt-dlp/yt-dlp) for the extraction",
+    "[NewPipe](https://github.com/TeamNewPipe/NewPipe) for the source selection and extraction approach"
+  ],
+  "requirements": ["yt-dlp>=2025.1.1"],
+  "documentation": "https://music-assistant.io/music-providers/newpipe/",
+  "multi_instance": true
+}

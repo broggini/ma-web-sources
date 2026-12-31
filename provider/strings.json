@@ -1,0 +1,21 @@
+{
+  "config_entries": {
+    "default_service": {
+      "label": "Default service"
+    },
+    "search_services": {
+      "label": "Services to search"
+    },
+    "peertube_instances": {
+      "label": "PeerTube instances"
+    }
+  },
+  "media": {
+    "folder": {
+      "ccc_conferences": { "name": "Conferences" }
+    }
+  },
+  "manifest": {
+    "description": "Stream from YouTube, SoundCloud, Bandcamp, PeerTube and media.ccc.de without an account."
+  }
+}
