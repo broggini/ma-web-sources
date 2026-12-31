@@ -9,7 +9,7 @@
     "[yt-dlp](https://github.com/yt-dlp/yt-dlp) for the extraction",
     "[NewPipe](https://github.com/TeamNewPipe/NewPipe) for the source selection and extraction approach"
   ],
-  "requirements": ["yt-dlp>=2025.1.1"],
-  "documentation": "https://music-assistant.io/music-providers/newpipe/",
+  "requirements": ["yt-dlp==2026.10.21"],
+  "documentation": "https://github.com/broggini/ma-web-sources",
   "multi_instance": true
 }

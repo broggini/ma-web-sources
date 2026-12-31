@@ -1,0 +1,10 @@
+services:
+  music-assistant:
+    build: https://github.com/broggini/ma-web-sources.git#main
+    image: music-assistant-web-sources
+    container_name: music-assistant
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./data:/data
+      - ./media:/media # downloads go to /media/_newpipe_downloads

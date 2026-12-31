@@ -1,6 +1,5 @@
-# Checks for new yt-dlp / Music Assistant server releases, runs the tests against them and, only if
-# they pass, raises the pins in VERSIONS.env and publishes a release.
-# NOT ACTIVE: only manual runs until the schedule lines are uncommented.
+# Tests the newest yt-dlp and stable Music Assistant server and, only if the tests pass, raises the
+# versions in the Dockerfile. NOT ACTIVE: manual runs only until the schedule is uncommented.
 name: update-dependencies
 on:
   workflow_dispatch:
@@ -9,40 +8,31 @@ on:
 permissions:
   contents: write
 jobs:
-  check:
+  update:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-      - name: Find latest versions
-        id: v
+      - name: Set the newest versions
         run: |
-          source VERSIONS.env
-          latest() { pip index versions "$1" 2>/dev/null | head -1 | sed -E 's/.*\((.*)\).*/\1/'; }
-          echo "ytdlp=$(latest yt-dlp)" >> "$GITHUB_OUTPUT"
-          echo "ma=$(latest music-assistant)" >> "$GITHUB_OUTPUT"
-          if [ "$(latest yt-dlp)" != "$YTDLP_VERSION" ] || [ "$(latest music-assistant)" != "$MA_SERVER_VERSION" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Test against the new versions
-        if: steps.v.outputs.changed == 'true'
+          ma=$(gh api repos/music-assistant/server/releases/latest --jq .tag_name)
+          yt=$(curl -fsS https://pypi.org/pypi/yt-dlp/json | jq -r .info.version)
+          sed -i "s/^ARG MA_VERSION=.*/ARG MA_VERSION=$ma/; s/^ARG YTDLP_VERSION=.*/ARG YTDLP_VERSION=$yt/" Dockerfile
+          sed -i "s/\"yt-dlp==[^\"]*\"/\"yt-dlp==$yt\"/" provider/manifest.json
+          git diff
+      - name: Build and test
         run: |
-          pip install "music-assistant==${{ steps.v.outputs.ma }}" "yt-dlp==${{ steps.v.outputs.ytdlp }}" pytest pytest-asyncio
-          P="$(python -c 'import music_assistant, os; print(os.path.dirname(music_assistant.__file__))')/providers/newpipe"
-          mkdir -p "$P" && cp provider/* tests/*.py "$P"/
-          pytest "$P"
-      - name: Raise pins and publish a release
-        if: steps.v.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
+          docker build -t ma-web-sources .
+          docker run --rm --entrypoint sh -v "$PWD/tests:/t:ro" ma-web-sources -c '
+            uv pip install --no-cache pytest pytest-asyncio &&
+            mkdir /tmp/tests && cp /t/*.py /tmp/tests && cd /tmp/tests &&
+            python -m pytest -q -o asyncio_mode=auto'
+      - name: Commit if anything changed
         run: |
-          sed -i "s/^YTDLP_VERSION=.*/YTDLP_VERSION=${{ steps.v.outputs.ytdlp }}/; s/^MA_SERVER_VERSION=.*/MA_SERVER_VERSION=${{ steps.v.outputs.ma }}/" VERSIONS.env
+          git diff --quiet && exit 0
           git config user.name github-actions
           git config user.email github-actions@users.noreply.github.com
-          git commit -am "Tested with yt-dlp ${{ steps.v.outputs.ytdlp }} and MA ${{ steps.v.outputs.ma }}"
+          git commit -am "Raise tested Music Assistant and yt-dlp versions"
           git push
-          tag="v$(date +%Y.%m.%d)"
-          (cd provider && zip -r ../web-sources.zip .)
-          gh release create "$tag" web-sources.zip --notes "Tested with yt-dlp ${{ steps.v.outputs.ytdlp }} and Music Assistant ${{ steps.v.outputs.ma }}."
