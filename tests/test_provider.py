@@ -24,6 +24,7 @@ from music_assistant.providers.newpipe import (
 from music_assistant.providers.newpipe.constants import (
     PACKAGES_TO_INSTALL,
     SERVICE_PEERTUBE,
+    SERVICE_SOUNDCLOUD,
     SERVICE_YOUTUBE,
 )
 
@@ -105,6 +106,7 @@ async def test_setup_returns_provider() -> None:
     """The setup function creates a NewPipeProvider instance."""
     mass = Mock()
     manifest = Mock()
+    manifest.domain = "newpipe"
     config = Mock()
     instance = await setup(mass, manifest, config)
     assert isinstance(instance, NewPipeProvider)
@@ -303,7 +305,7 @@ async def test_get_stream_details(provider: NewPipeProvider) -> None:
         return_value=stream_info,
     ):
         get_stream_details = (
-            NewPipeProvider.get_stream_details.__wrapped__  # type: ignore[attr-defined]
+            NewPipeProvider.get_stream_details  # type: ignore[attr-defined]
         )
         details = await get_stream_details(
             provider, "youtube:dQw4w9WgXcQ", MediaType.TRACK
@@ -331,7 +333,7 @@ async def test_get_stream_details_hls(provider: NewPipeProvider) -> None:
         return_value=stream_info,
     ):
         get_stream_details = (
-            NewPipeProvider.get_stream_details.__wrapped__  # type: ignore[attr-defined]
+            NewPipeProvider.get_stream_details  # type: ignore[attr-defined]
         )
         details = await get_stream_details(
             provider, "soundcloud:artist/track", MediaType.TRACK
@@ -346,14 +348,14 @@ async def test_get_stream_details_rejects_non_tracks(
     """Only tracks can be streamed."""
     with pytest.raises(UnplayableMediaError):
         get_stream_details = (
-            NewPipeProvider.get_stream_details.__wrapped__  # type: ignore[attr-defined]
+            NewPipeProvider.get_stream_details  # type: ignore[attr-defined]
         )
         await get_stream_details(provider, "youtube:abc", MediaType.ALBUM)
 
 
 async def test_browse_root(provider: NewPipeProvider) -> None:
     """The browse root lists the PeerTube instances and the CCC archive."""
-    browse = NewPipeProvider.browse.__wrapped__  # type: ignore[attr-defined]
+    browse = NewPipeProvider.browse  # type: ignore[attr-defined]
     folders = await browse(provider, "newpipe://")
 
     peertube_folders = [
@@ -511,7 +513,7 @@ async def test_get_recommendation_items_unknown_row(
 ) -> None:
     """An unknown recommendation row yields no items."""
     get_items = (
-        NewPipeProvider.get_recommendation_items.__wrapped__  # type: ignore[attr-defined]
+        NewPipeProvider.get_recommendation_items  # type: ignore[attr-defined]
     )
     assert list(await get_items(provider, "unknown/row")) == []
 
@@ -519,7 +521,7 @@ async def test_get_recommendation_items_unknown_row(
 async def test_get_recommendations(provider: NewPipeProvider) -> None:
     """One recommendation row is offered per configured PeerTube instance."""
     get_recommendations = (
-        NewPipeProvider.get_recommendations.__wrapped__  # type: ignore[attr-defined]
+        NewPipeProvider.get_recommendations  # type: ignore[attr-defined]
     )
     folders = await get_recommendations(provider)
     assert len(folders) == len(provider._peertube_instances())
