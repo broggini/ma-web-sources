@@ -32,6 +32,10 @@ server version you already run (an older server may not read a newer server's da
 
 Then open Music Assistant: Settings → Providers → Add → **NewPipe Sources**.
 
+**Downloads** need a writable folder. If your music is mounted read-only at `/media`, create the
+folder `_newpipe_downloads` in it and mount only that one writable:
+`- /path/to/music/_newpipe_downloads:/media/_newpipe_downloads`.
+
 **Update:** `docker compose build --pull --no-cache && docker compose up -d`.
 
 The Home Assistant add-on (app) version of Music Assistant is not supported: its image cannot be

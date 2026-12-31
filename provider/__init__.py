@@ -728,6 +728,14 @@ class NewPipeProvider(MusicProvider):
                 failed += 1
                 self.logger.warning("Failed to download %s: %s", track.item_id, error)
                 continue
+            except OSError as error:
+                self.logger.error(
+                    "Cannot save downloads to %s, choose a writable folder in the settings "
+                    "of this provider or mount it writable: %s",
+                    download_path,
+                    error,
+                )
+                return
             if path is None:
                 failed += 1
                 self.logger.warning("Download of %s produced no file", track.item_id)

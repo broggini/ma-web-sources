@@ -366,6 +366,20 @@ async def test_stream_falls_back_to_default_clients(provider: NewPipeProvider) -
     assert seen == ["visionos", None]
 
 
+async def test_download_to_read_only_folder(provider: NewPipeProvider) -> None:
+    """A folder that cannot be written to is reported once, not once per track."""
+    provider.logger = Mock()
+    track = Mock(item_id="youtube:abc", artist_str="Artist", track_number=None)
+    with patch(
+        "music_assistant.providers.newpipe.helpers.download_track",
+        new_callable=AsyncMock,
+        side_effect=OSError(30, "Read-only file system"),
+    ) as download:
+        await provider._download_tracks([track, track])
+    assert download.call_count == 1
+    provider.logger.error.assert_called_once()
+
+
 async def test_search_answers_before_the_slowest_source(provider: NewPipeProvider) -> None:
     """A slow source neither delays nor empties the results of the others."""
     provider.config.get_value.side_effect = lambda key, default=None: (
