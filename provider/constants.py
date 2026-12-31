@@ -82,6 +82,14 @@ YTDLP_STREAM_OPTS: dict[str, object] = {
     "format": "bestaudio/best",
 }
 
+# YouTube refuses about one in four stream addresses with 403, at random, and a refused address
+# stays refused: fetch another one. The visionos client is several times faster than yt-dlp's
+# default clients; those come last, for videos it does not offer.
+YOUTUBE_CLIENT_ATTEMPTS: tuple[str | None, ...] = ("visionos", "visionos", "visionos", None)
+
+# Music Assistant waits 8 seconds for a provider's search: answer before that with what is there
+SEARCH_DEADLINE_SECONDS = 6.5
+
 # map yt-dlp container extensions to Music Assistant content types,
 # webm is resolved by codec in map_content_type
 CONTENT_TYPE_MAP: dict[str, ContentType] = {

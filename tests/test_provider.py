@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -106,7 +107,7 @@ async def _search(
         new_callable=AsyncMock,
         side_effect=_extract,
     ):
-        search = NewPipeProvider.search.__wrapped__  # type: ignore[attr-defined]
+        search = NewPipeProvider.search  # type: ignore[attr-defined]
         return await search(provider, "query", ALL_MEDIA_TYPES, 10)
 
 
@@ -233,7 +234,7 @@ async def test_search_ignores_failing_service(
         new_callable=AsyncMock,
         side_effect=_extract,
     ):
-        search = NewPipeProvider.search.__wrapped__  # type: ignore[attr-defined]
+        search = NewPipeProvider.search  # type: ignore[attr-defined]
         result = await search(provider, "query", ALL_MEDIA_TYPES, 10)
 
     # YouTube failed, but the SoundCloud results still come through
@@ -301,6 +302,95 @@ async def test_get_track_translates_extraction_error(
         get_track = NewPipeProvider.get_track.__wrapped__  # type: ignore[attr-defined]
         with pytest.raises(MediaNotFoundError):
             await get_track(provider, "youtube:unknown")
+
+
+@pytest.fixture(autouse=True)
+def accepted_streams() -> Any:
+    """No test asks YouTube whether it accepts a stream address."""
+    with patch(
+        "music_assistant.providers.newpipe.helpers.is_refused",
+        new_callable=AsyncMock,
+        return_value=False,
+    ) as mock:
+        yield mock
+
+
+def _client(opts: dict[str, Any]) -> str | None:
+    """Return the YouTube client these yt-dlp options ask for."""
+    clients = opts.get("extractor_args", {}).get("youtube", {}).get("player_client")
+    return clients[0] if clients else None
+
+
+async def test_refused_stream_is_fetched_again(
+    provider: NewPipeProvider, accepted_streams: AsyncMock
+) -> None:
+    """An address that YouTube refuses is replaced by a new one."""
+    accepted_streams.side_effect = [True, False]
+    infos = [{"url": f"https://x.googlevideo.com/{n}", "ext": "webm"} for n in (1, 2)]
+    with patch(
+        "music_assistant.providers.newpipe.helpers.extract",
+        new_callable=AsyncMock,
+        side_effect=infos,
+    ):
+        details = await provider.get_stream_details("youtube:abc", MediaType.TRACK)
+    assert details.path == "https://x.googlevideo.com/2"
+
+
+async def test_stream_refused_every_time(
+    provider: NewPipeProvider, accepted_streams: AsyncMock
+) -> None:
+    """The attempts are limited."""
+    accepted_streams.return_value = True
+    with patch(
+        "music_assistant.providers.newpipe.helpers.extract",
+        new_callable=AsyncMock,
+        return_value={"url": "https://x.googlevideo.com/1", "ext": "webm"},
+    ) as extract:
+        with pytest.raises(UnplayableMediaError):
+            await provider.get_stream_details("youtube:abc", MediaType.TRACK)
+    assert extract.call_count == 4
+
+
+async def test_stream_falls_back_to_default_clients(provider: NewPipeProvider) -> None:
+    """A video the fast client does not offer is asked for once more with the defaults."""
+    seen = []
+
+    async def _extract(_provider: Any, _url: str, opts: dict[str, Any]) -> dict[str, Any]:
+        seen.append(_client(opts))
+        if seen[-1]:
+            raise DownloadError("not available")
+        return {"url": "https://x.googlevideo.com/1", "ext": "webm"}
+
+    with patch("music_assistant.providers.newpipe.helpers.extract", _extract):
+        await provider.get_stream_details("youtube:abc", MediaType.TRACK)
+    assert seen == ["visionos", None]
+
+
+async def test_search_answers_before_the_slowest_source(provider: NewPipeProvider) -> None:
+    """A slow source neither delays nor empties the results of the others."""
+    provider.config.get_value.side_effect = lambda key, default=None: (
+        [SERVICE_YOUTUBE, SERVICE_SOUNDCLOUD] if key == "search_services" else default
+    )
+    release = asyncio.Event()
+
+    async def _extract(_provider: Any, url: str, *_args: Any) -> dict[str, Any]:
+        if "scsearch" in url:
+            return SC_SEARCH_RESULT
+        await release.wait()
+        return {"entries": []}
+
+    with (
+        patch("music_assistant.providers.newpipe.helpers.extract", _extract),
+        patch("music_assistant.providers.newpipe.SEARCH_DEADLINE_SECONDS", 0.1),
+    ):
+        result = await provider.search("query", ALL_MEDIA_TYPES, 10)
+        assert [track.item_id for track in result.tracks] == [
+            "soundcloud:nigeldelviero/chill-study-beats"
+        ]
+        # the slow parts go on in the background
+        assert len(provider._search_tasks) == 3
+        release.set()
+        await asyncio.gather(*provider._search_tasks)
 
 
 async def test_get_stream_details(provider: NewPipeProvider) -> None:
@@ -514,7 +604,7 @@ async def test_peertube_search(provider: NewPipeProvider) -> None:
         new_callable=AsyncMock,
         return_value={"data": [video]},
     ) as mock_get:
-        search = NewPipeProvider.search.__wrapped__  # type: ignore[attr-defined]
+        search = NewPipeProvider.search  # type: ignore[attr-defined]
         provider.config.get_value.side_effect = lambda key, default=None: (
             [SERVICE_PEERTUBE] if key == "search_services" else default
         )

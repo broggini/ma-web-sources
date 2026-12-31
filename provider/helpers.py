@@ -37,6 +37,7 @@ from .constants import (
     SERVICE_CCC,
     SERVICE_PEERTUBE,
     SERVICE_SOUNDCLOUD,
+    YOUTUBE_CLIENT_ATTEMPTS,
     SERVICE_YOUTUBE,
 )
 
@@ -84,6 +85,32 @@ async def extract(
     """
     async with provider.throttler.acquire(), provider.ytdlp_sem:
         return await asyncio.to_thread(_extract_sync, url, opts)
+
+
+def youtube_client_opts(opts: dict[str, Any], client: str | None) -> dict[str, Any]:
+    """Return the options with the given YouTube client, None for yt-dlp's defaults."""
+    if client is None:
+        return dict(opts)
+    return {**opts, "extractor_args": {"youtube": {"player_client": [client]}}}
+
+
+async def is_refused(provider: MusicProvider, url: str) -> bool:
+    """
+    Return if the server refuses to stream the given address.
+
+    Asks for the whole file like ffmpeg does and hangs up after the headers: YouTube
+    answers small ranges even for addresses it refuses to stream.
+    """
+    try:
+        async with provider.mass.http_session.get(
+            url,
+            headers={"Range": "bytes=0-"},
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as response:
+            return response.status in (403, 410)
+    except (aiohttp.ClientError, TimeoutError):
+        # not a refusal: leave the verdict to the player
+        return False
 
 
 def _extract_sync(url: str, opts: dict[str, Any]) -> dict[str, Any] | None:
@@ -162,8 +189,15 @@ def _download_track_sync(
         # video track so only the audio is kept, without forcing a re-encode
         "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": audio_format}],
     }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+    clients = YOUTUBE_CLIENT_ATTEMPTS if "youtube.com/" in url else (None,)
+    for attempt, client in enumerate(clients, 1):
+        try:
+            with yt_dlp.YoutubeDL(youtube_client_opts(opts, client)) as ydl:
+                info = ydl.extract_info(url, download=True)
+            break
+        except DownloadError:
+            if attempt == len(clients):
+                raise
     downloads = (info or {}).get("requested_downloads") or []
     filepath = downloads[0].get("filepath") if downloads else ydl.prepare_filename(info or {})
     if not filepath:

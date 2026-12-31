@@ -22,5 +22,8 @@ def provider() -> NewPipeProvider:
     config.enabled = True
     config.get_value.side_effect = lambda key, default=None: default
     prov = NewPipeProvider(mass, manifest, config, SUPPORTED_FEATURES)
-    prov.ytdlp_sem = asyncio.Semaphore(3)
+    prov.ytdlp_sem = asyncio.Semaphore(4)
+    prov._search_tasks = set()
+    # bypass the server's cache
+    prov._search_part = NewPipeProvider._search_part.__wrapped__.__get__(prov)
     return prov

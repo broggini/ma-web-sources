@@ -64,6 +64,7 @@ from .constants import (
     DEFAULT_PEERTUBE_INSTANCES,
     LISTING_LIMIT,
     PACKAGES_TO_INSTALL,
+    SEARCH_DEADLINE_SECONDS,
     SEARCHABLE_SERVICES,
     SERVICE_BANDCAMP,
     SERVICE_CCC,
@@ -76,6 +77,7 @@ from .constants import (
     DOWNLOAD_FORMATS,
     MAX_DOWNLOAD_TRACKS,
     STREAM_EXPIRATION_SECONDS,
+    YOUTUBE_CLIENT_ATTEMPTS,
     YT_SEARCH_FILTER_CHANNELS,
     YT_SEARCH_FILTER_PLAYLISTS,
     YTDLP_FLAT_OPTS,
@@ -131,7 +133,8 @@ class NewPipeProvider(MusicProvider):
 
     async def handle_async_init(self) -> None:
         """Set up the provider."""
-        self.ytdlp_sem = asyncio.Semaphore(3)
+        self.ytdlp_sem = asyncio.Semaphore(4)
+        self._search_tasks: set[asyncio.Task[SearchResults]] = set()
         await self._install_packages()
 
     async def _install_packages(self) -> None:
@@ -217,7 +220,6 @@ class NewPipeProvider(MusicProvider):
             ),
         )
 
-    @use_cache(600)
     async def search(
         self, search_query: str, media_types: list[MediaType], limit: int = 5
     ) -> SearchResults:
@@ -228,32 +230,58 @@ class NewPipeProvider(MusicProvider):
         :param media_types: A list of media_types to include.
         :param limit: Number of items to return in the search (per type).
         """
-        types = set(media_types)
-        # sources run concurrently (MA waits only 8 s per provider) and each fills
-        # its own results, otherwise the first source takes every slot
-        partials = await asyncio.gather(
-            *(
-                self._search_service(service, search_query, types, limit)
-                for service in self._search_services()
+        types = sorted({media_type.value for media_type in media_types})
+        # YouTube needs one request per media type, so each one is a part of its own
+        parts = [
+            (service, part)
+            for service in self._search_services()
+            for part in ([[t] for t in types] if service == SERVICE_YOUTUBE else [types])
+        ]
+        if not parts:
+            return SearchResults()
+        # Music Assistant drops a search that takes too long: answer with the parts that are
+        # ready. The others finish in the background, and their cache serves the next search.
+        tasks = [
+            asyncio.create_task(self._search_part_or_empty(service, search_query, part, limit))
+            for service, part in parts
+        ]
+        self._search_tasks.update(tasks)
+        for task in tasks:
+            task.add_done_callback(self._search_tasks.discard)
+        done, pending = await asyncio.wait(tasks, timeout=SEARCH_DEADLINE_SECONDS)
+        if pending:
+            self.logger.info(
+                "Search %r: %d of %d parts were not ready in time",
+                search_query,
+                len(pending),
+                len(tasks),
             )
-        )
-        return _interleave_results(list(partials), limit)
+        return _interleave_results([task.result() for task in tasks if task in done], limit)
 
-    async def _search_service(
-        self, service: str, search_query: str, types: set[MediaType], limit: int
+    async def _search_part_or_empty(
+        self, service: str, search_query: str, types: list[str], limit: int
     ) -> SearchResults:
-        """Search one source; a failing source returns empty results instead of raising."""
-        partial = SearchResults()
+        """Search one part; a failing one returns empty results, which are not cached."""
         try:
-            if service == SERVICE_YOUTUBE:
-                await self._search_youtube(partial, search_query, types, limit)
-            elif service == SERVICE_SOUNDCLOUD:
-                await self._search_soundcloud(partial, search_query, types, limit)
-            elif service == SERVICE_PEERTUBE:
-                await self._search_peertube(partial, search_query, types, limit)
-        except (DownloadError, ClientError, InvalidDataError) as error:
+            return await self._search_part(service, search_query, types, limit)
+        except (DownloadError, ClientError, InvalidDataError, TimeoutError) as error:
             self.logger.warning("Search on %s failed: %s", service, error)
-        return partial
+            return SearchResults()
+
+    @use_cache(600)
+    async def _search_part(
+        self, service: str, search_query: str, types: list[str], limit: int
+    ) -> SearchResults:
+        """Search one source for the given media types."""
+        result = SearchResults()
+        media_types = {MediaType(value) for value in types}
+        if service == SERVICE_YOUTUBE:
+            await self._search_youtube(result, search_query, media_types, limit)
+        elif service == SERVICE_SOUNDCLOUD:
+            await self._search_soundcloud(result, search_query, media_types, limit)
+        elif service == SERVICE_PEERTUBE:
+            await self._search_peertube(result, search_query, media_types, limit)
+        return result
 
     async def browse(
         self, path: str
@@ -580,12 +608,7 @@ class NewPipeProvider(MusicProvider):
             msg = f"Unsupported media type: {media_type}"
             raise UnplayableMediaError(msg)
         service, raw_id = helpers.split_item_id(item_id)
-        try:
-            info = await helpers.extract(
-                self, helpers.item_url(service, raw_id), YTDLP_STREAM_OPTS
-            )
-        except DownloadError as error:
-            raise helpers.translate_ytdlp_error(error, item_id) from error
+        info = await self._extract_stream(service, raw_id, item_id)
         url = (info or {}).get("url")
         if not url:
             msg = f"No stream URL available for {item_id}"
@@ -611,6 +634,39 @@ class NewPipeProvider(MusicProvider):
             ),
             size=info.get("filesize"),
         )
+
+    async def _extract_stream(
+        self, service: str, raw_id: str, item_id: str
+    ) -> dict[str, Any] | None:
+        """Extract the stream of an item, for YouTube one that it does not refuse."""
+        url = helpers.item_url(service, raw_id)
+        clients = YOUTUBE_CLIENT_ATTEMPTS if service == SERVICE_YOUTUBE else (None,)
+        attempt = 0
+        while attempt < len(clients):
+            client = clients[attempt]
+            attempt += 1
+            try:
+                info = await helpers.extract(
+                    self, url, helpers.youtube_client_opts(YTDLP_STREAM_OPTS, client)
+                )
+            except DownloadError as error:
+                if client is None:
+                    raise helpers.translate_ytdlp_error(error, item_id) from error
+                # this client does not offer the video: go on with the defaults
+                attempt = len(clients) - 1
+                continue
+            if service != SERVICE_YOUTUBE or not (info or {}).get("url"):
+                return info
+            if not await helpers.is_refused(self, str(info["url"])):
+                return info
+            self.logger.info(
+                "YouTube refused the stream of %s (attempt %d of %d)",
+                item_id,
+                attempt,
+                len(clients),
+            )
+        msg = f"YouTube refused every stream address of {item_id}"
+        raise UnplayableMediaError(msg)
 
     async def library_add(self, item: MediaItemType) -> bool:
         """
@@ -758,16 +814,11 @@ class NewPipeProvider(MusicProvider):
         limit: int,
     ) -> None:
         """Search YouTube's results page filtered to playlists or channels."""
-        try:
-            raw = await helpers.extract(
-                self,
-                helpers.youtube_search_url(search_query, search_filter),
-                {**YTDLP_FLAT_OPTS, "playlistend": limit * 2},
-            )
-        except DownloadError as error:
-            # a failing filter must not discard the video results
-            self.logger.warning("YouTube filtered search failed: %s", error)
-            return
+        raw = await helpers.extract(
+            self,
+            helpers.youtube_search_url(search_query, search_filter),
+            {**YTDLP_FLAT_OPTS, "playlistend": limit * 2},
+        )
         self.logger.info(
             "YouTube filtered search %r (%s): %d raw entries",
             search_query,
