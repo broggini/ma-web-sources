@@ -1,8 +1,8 @@
 # Music Assistant server with the Web Sources provider built in.
 # Build arguments default to the versions this repository was last tested with.
-ARG MA_VERSION=2.10.5
+ARG MA_VERSION=2.11.3
 FROM ghcr.io/music-assistant/server:${MA_VERSION}
-ARG YTDLP_VERSION=2026.10.21
+ARG YTDLP_VERSION=2026.12.12
 RUN uv pip install --no-cache "yt-dlp==${YTDLP_VERSION}"
 COPY provider /tmp/newpipe
 # Ask Python for the path: it contains the Python version, which changes between releases.
