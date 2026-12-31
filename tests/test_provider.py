@@ -26,6 +26,7 @@ from music_assistant.providers.newpipe.constants import (
     SERVICE_PEERTUBE,
     SERVICE_SOUNDCLOUD,
     SERVICE_YOUTUBE,
+    YT_SEARCH_FILTER_PLAYLISTS,
 )
 
 if TYPE_CHECKING:
@@ -84,6 +85,18 @@ async def _search(
     provider: NewPipeProvider, extract_result: dict[str, Any] | None, service: str
 ) -> Any:
     """Run a search on one service against the given extraction result."""
+
+    async def _extract(_provider: Any, url: str, *_args: Any) -> dict[str, Any] | None:
+        # YouTube's filtered results pages only hold the kind that was asked for
+        if extract_result is None or "/results?" not in url:
+            return extract_result
+        prefix = "PL" if YT_SEARCH_FILTER_PLAYLISTS in url else "UC"
+        return {
+            "entries": [
+                e for e in extract_result["entries"] if e["id"].startswith(prefix)
+            ]
+        }
+
     provider.config.get_value.side_effect = lambda key, default=None: (
         [service]
         if key == "search_services"
@@ -92,7 +105,7 @@ async def _search(
     with patch(
         "music_assistant.providers.newpipe.helpers.extract",
         new_callable=AsyncMock,
-        return_value=extract_result,
+        side_effect=_extract,
     ):
         search = NewPipeProvider.search.__wrapped__  # type: ignore[attr-defined]
         return await search(provider, "query", ALL_MEDIA_TYPES, 10)
